@@ -258,14 +258,29 @@ func TestSustainedLoad(t *testing.T) {
 	s.CreateHTTPRoute(ns, "route", "gw", "echo")
 
 	gw := s.ProxyToGateway(ns, "gw")
+
+	// ExpectBlocked alone can pass on the bootstrap fail-closed RBAC filter (403) before ECDS Wasm, HTTPRoute, and backend converge.
 	gw.ExpectBlocked("/?test=blocked")
+	gw.ExpectAllowed("/?test=safe")
 
 	s.Step("send sustained load for 10 seconds")
 	duration := 10 * time.Second
 	deadline := time.Now().Add(duration)
 
-	var blockedCorrect, allowedCorrect, total, connErrors atomic.Int32
+	var blockedSent, allowedSent atomic.Int32
+	var blockedCorrect, allowedCorrect atomic.Int32
+	var total, connErrors, unexpected atomic.Int32
 	var wg sync.WaitGroup
+
+	logUnexpected := func(path string, expected int, result *framework.HTTPResult) {
+		if n := unexpected.Add(1); n <= 20 {
+			body := result.Body
+			if len(body) > 120 {
+				body = body[:120]
+			}
+			t.Logf("Unexpected result #%d: %s expected %d, got %d (%q)", n, path, expected, result.StatusCode, body)
+		}
+	}
 
 	// Worker pool of 10 concurrent requesters
 	for w := 0; w < 10; w++ {
@@ -273,21 +288,25 @@ func TestSustainedLoad(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for time.Now().Before(deadline) {
-				total.Add(1)
-
-				if total.Load()%2 == 0 {
+				if total.Add(1)%2 == 0 {
+					blockedSent.Add(1)
 					result := gw.Get("/?test=blocked")
 					if result.Err != nil {
 						connErrors.Add(1)
 					} else if result.StatusCode == http.StatusForbidden {
 						blockedCorrect.Add(1)
+					} else {
+						logUnexpected("/?test=blocked", http.StatusForbidden, result)
 					}
 				} else {
+					allowedSent.Add(1)
 					result := gw.Get("/?test=safe")
 					if result.Err != nil {
 						connErrors.Add(1)
 					} else if result.StatusCode == http.StatusOK {
 						allowedCorrect.Add(1)
+					} else {
+						logUnexpected("/?test=safe", http.StatusOK, result)
 					}
 				}
 			}
@@ -298,9 +317,10 @@ func TestSustainedLoad(t *testing.T) {
 
 	correctTotal := blockedCorrect.Load() + allowedCorrect.Load()
 	nonErrorTotal := total.Load() - connErrors.Load()
-	t.Logf("Sustained load: %d total, %d correct, %d errors, blocked=%d, allowed=%d",
+	t.Logf("Sustained load: %d total, %d correct, %d errors, blocked=%d/%d, allowed=%d/%d",
 		total.Load(), correctTotal, connErrors.Load(),
-		blockedCorrect.Load(), allowedCorrect.Load())
+		blockedCorrect.Load(), blockedSent.Load(),
+		allowedCorrect.Load(), allowedSent.Load())
 
 	if nonErrorTotal > 0 {
 		assert.Equal(t, nonErrorTotal, correctTotal,

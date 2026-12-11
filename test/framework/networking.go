@@ -360,6 +360,7 @@ func (l *portForwardLoop) runPortForward(ctx context.Context) error {
 		// Fallback to first pod if no ready pod found (e.g., during restart).
 		podName = pods.Items[0].Name
 	}
+	l.logf("port-forward %s selected pod %s", l.label, podName)
 
 	transport, upgrader, err := spdy.RoundTripperFor(l.s.F.RestConfig)
 	if err != nil {

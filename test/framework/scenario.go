@@ -285,13 +285,13 @@ func (s *Scenario) dumpOnFailure() {
 // log fetch must not fail the test.
 // diagnosticTimeout bounds each diagnostics call so a stalled API server
 // cannot hang the test before cleanup.
-const diagnosticTimeout = 15 * time.Second
+const (
+	diagnosticTimeout = 15 * time.Second
+	operatorNamespace = "coraza-system"
+	operatorSelector  = "control-plane=coraza-controller-manager"
+)
 
 func (s *Scenario) dumpOperatorLogs() {
-	const (
-		operatorNamespace = "coraza-system"
-		operatorSelector  = "control-plane=coraza-controller-manager"
-	)
 	ctx, cancel := context.WithTimeout(context.Background(), diagnosticTimeout)
 	defer cancel()
 	pods, err := s.F.KubeClient.CoreV1().Pods(operatorNamespace).List(
@@ -393,5 +393,32 @@ func (s *Scenario) writeArtifacts(ns string) {
 		_ = os.WriteFile(filepath.Join(dir, a.filename), out, 0o644)
 	}
 
+	s.writePodLogArtifacts(dir, ns, "")
+	s.writePodLogArtifacts(dir, operatorNamespace, operatorSelector)
+
 	s.T.Logf("artifacts written to %s", dir)
+}
+
+func (s *Scenario) writePodLogArtifacts(dir, ns, labelSelector string) {
+	ctx, cancel := context.WithTimeout(context.Background(), diagnosticTimeout)
+	defer cancel()
+
+	pods, err := s.F.KubeClient.CoreV1().Pods(ns).List(
+		ctx, metav1.ListOptions{LabelSelector: labelSelector},
+	)
+	if err != nil {
+		return
+	}
+
+	for _, pod := range pods.Items {
+		for _, c := range pod.Spec.Containers {
+			out, logErr := s.F.Kubectl(ns, "logs", pod.Name, "-c", c.Name,
+				"--request-timeout=15s").CombinedOutput()
+			if logErr != nil {
+				continue
+			}
+			filename := fmt.Sprintf("pod-%s-%s-%s.log", ns, pod.Name, c.Name)
+			_ = os.WriteFile(filepath.Join(dir, filename), out, 0o644)
+		}
+	}
 }
