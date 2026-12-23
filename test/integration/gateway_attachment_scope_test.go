@@ -19,13 +19,9 @@ limitations under the License.
 package integration
 
 import (
-	"context"
-	"os"
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/networking-incubator/coraza-kubernetes-operator/test/framework"
@@ -39,33 +35,6 @@ func TestRootNamespaceEnvoyFilterTargetRefs(t *testing.T) {
 	foreignNS := s.GenerateNamespace("gateway-scope")
 	rootNamespace := s.IstioRootNamespace()
 	gatewayName := foreignNS
-	gatewayClass := os.Getenv("GATEWAY_CLASS")
-	if gatewayClass == "" {
-		gatewayClass = "istio"
-	}
-
-	// Scenario.CreateGateway creates this ServiceAccount but only cleans up the
-	// Gateway. The root namespace is shared, so register cleanup only when this
-	// test is creating the uniquely named account.
-	rootServiceAccount := gatewayName + "-" + gatewayClass
-	_, err := s.F.KubeClient.CoreV1().ServiceAccounts(rootNamespace).Get(
-		t.Context(), rootServiceAccount, metav1.GetOptions{},
-	)
-	switch {
-	case apierrors.IsNotFound(err):
-		s.OnCleanup(func() {
-			err := s.F.KubeClient.CoreV1().ServiceAccounts(rootNamespace).Delete(
-				context.Background(), rootServiceAccount, metav1.DeleteOptions{},
-			)
-			if err != nil && !apierrors.IsNotFound(err) {
-				t.Logf("cleanup: failed to delete ServiceAccount %s/%s: %v", rootNamespace, rootServiceAccount, err)
-			}
-		})
-	case err != nil:
-		require.NoError(t, err)
-	default:
-		t.Fatalf("ServiceAccount %s/%s already exists", rootNamespace, rootServiceAccount)
-	}
 
 	s.Step("create same-named Gateways in the root and foreign namespaces")
 	s.CreateGateway(rootNamespace, gatewayName)

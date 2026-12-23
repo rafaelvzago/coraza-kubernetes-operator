@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -423,26 +424,33 @@ func (s *Scenario) CreateGatewayWithClass(namespace, name, gatewayClassName stri
 
 	ctx := s.T.Context()
 
-	// Create ServiceAccount before Gateway to prevent auth race condition.
-	// Istio gateway pods use a ServiceAccount named "{gateway-name}-{class}".
-	saName := fmt.Sprintf("%s-%s", name, gatewayClassName)
-	sa := &corev1.ServiceAccount{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      saName,
-			Namespace: namespace,
-		},
-	}
-	_, err := s.F.KubeClient.CoreV1().ServiceAccounts(namespace).Create(ctx, sa, metav1.CreateOptions{})
-	if err != nil {
-		if !apierrors.IsAlreadyExists(err) {
-			require.NoError(s.T, err, "create ServiceAccount %s/%s", namespace, saName)
+	// In scenario-owned namespaces, create the ServiceAccount before the
+	// Gateway to avoid a race between Gateway pods and ServiceAccount
+	// creation. In shared namespaces (such as Istio's root namespace on
+	// OLM/OpenShift), leave it to the Gateway controller: it creates the
+	// ServiceAccount with an owner reference, so it is garbage-collected with
+	// the Gateway. Pre-creating it there would leave residue on clusters whose
+	// admission policy rejects ServiceAccount deletion.
+	if s.ownsNamespace(namespace) {
+		saName := fmt.Sprintf("%s-%s", name, gatewayClassName)
+		sa := &corev1.ServiceAccount{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      saName,
+				Namespace: namespace,
+			},
 		}
-		s.T.Logf("ServiceAccount %s/%s already exists", namespace, saName)
+		_, err := s.F.KubeClient.CoreV1().ServiceAccounts(namespace).Create(ctx, sa, metav1.CreateOptions{})
+		if err != nil {
+			if !apierrors.IsAlreadyExists(err) {
+				require.NoError(s.T, err, "create ServiceAccount %s/%s", namespace, saName)
+			}
+			s.T.Logf("ServiceAccount %s/%s already exists", namespace, saName)
+		}
 	}
 
 	obj := s.F.BuildGateway(namespace, name, gatewayClassName)
 
-	_, err = s.F.GatewayAPIClient.GatewayV1().Gateways(namespace).Create(
+	_, err := s.F.GatewayAPIClient.GatewayV1().Gateways(namespace).Create(
 		ctx, obj, metav1.CreateOptions{},
 	)
 	require.NoError(s.T, err, "create Gateway %s/%s", namespace, name)
@@ -456,6 +464,17 @@ func (s *Scenario) CreateGatewayWithClass(namespace, name, gatewayClassName stri
 			s.T.Logf("cleanup: failed to delete Gateway %s/%s: %v", namespace, name, err)
 		}
 	})
+}
+
+// ownsNamespace reports whether the scenario created namespace. Resources in
+// shared namespaces must not rely on scenario-owned cleanup.
+func (s *Scenario) ownsNamespace(namespace string) bool {
+	for _, ns := range s.namespaces {
+		if ns == namespace {
+			return true
+		}
+	}
+	return false
 }
 
 // CreateRuleSet creates a RuleSet resource and registers cleanup. Fails the
@@ -556,6 +575,27 @@ func (s *Scenario) CreateEchoBackend(namespace, name string) {
 	s.createEchoBackend(namespace, name, defaultEchoImage(), 3000)
 }
 
+// buildBackendNetworkPolicy returns a NetworkPolicy allowing ingress to a test
+// backend's pods. Namespaces with a default-deny policy (for example
+// OpenShift's openshift-ingress, which OLM installs use as Istio's root
+// namespace) would otherwise silently drop traffic from the Gateway to the
+// backend, making allowed requests hang until the client times out.
+func buildBackendNetworkPolicy(namespace, name string) *networkingv1.NetworkPolicy {
+	return &networkingv1.NetworkPolicy{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: namespace,
+		},
+		Spec: networkingv1.NetworkPolicySpec{
+			PodSelector: metav1.LabelSelector{
+				MatchLabels: map[string]string{"app": name},
+			},
+			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
+			Ingress:     []networkingv1.NetworkPolicyIngressRule{{}},
+		},
+	}
+}
+
 func (s *Scenario) createEchoBackend(namespace, name, echoImage string, containerPort int32) {
 	s.T.Helper()
 	ctx := s.T.Context()
@@ -611,6 +651,10 @@ func (s *Scenario) createEchoBackend(namespace, name, echoImage string, containe
 	_, err = s.F.KubeClient.CoreV1().Services(namespace).Create(ctx, svc, metav1.CreateOptions{})
 	require.NoError(s.T, err, "create Service %s/%s", namespace, name)
 
+	netpol := buildBackendNetworkPolicy(namespace, name)
+	_, err = s.F.KubeClient.NetworkingV1().NetworkPolicies(namespace).Create(ctx, netpol, metav1.CreateOptions{})
+	require.NoError(s.T, err, "create NetworkPolicy %s/%s", namespace, name)
+
 	s.T.Logf("Created echo backend: %s/%s (image: %s)", namespace, name, echoImage)
 
 	require.Eventually(s.T, func() bool {
@@ -640,6 +684,11 @@ func (s *Scenario) createEchoBackend(namespace, name, echoImage string, containe
 			context.Background(), name, metav1.DeleteOptions{},
 		); err != nil {
 			s.T.Logf("cleanup: failed to delete Service %s/%s: %v", namespace, name, err)
+		}
+		if err := s.F.KubeClient.NetworkingV1().NetworkPolicies(namespace).Delete(
+			context.Background(), name, metav1.DeleteOptions{},
+		); err != nil {
+			s.T.Logf("cleanup: failed to delete NetworkPolicy %s/%s: %v", namespace, name, err)
 		}
 	})
 }
