@@ -560,17 +560,18 @@ func (s *Scenario) CreateConformanceEcho(namespace, name string) {
 	s.createEchoBackend(namespace, name, defaultConformanceEchoImage(), 8080)
 }
 
-// CreateHTTPBinBackend deploys go-httpbin (Deployment + Service) and waits
-// for at least one pod to be Ready. Coraza's upstream e2e suite needs its
-// endpoints (/anything, /response-headers, /sse). HTTPBIN_IMAGE overrides
-// the image.
+// CreateHTTPBinBackend deploys go-httpbin (Deployment + Service, plus an
+// ingress NetworkPolicy in shared namespaces) and waits for at least one pod
+// to be Ready. Coraza's upstream e2e suite needs its endpoints (/anything,
+// /response-headers, /sse). HTTPBIN_IMAGE overrides the image.
 func (s *Scenario) CreateHTTPBinBackend(namespace, name string) {
 	s.createEchoBackend(namespace, name, defaultHTTPBinImage(), 8080)
 }
 
-// CreateEchoBackend deploys the Gateway API echo server (Deployment + Service)
-// and waits for at least one pod to be Ready. The echo image defaults to
-// ECHO_IMAGE env var or the built-in Gateway API conformance echo image.
+// CreateEchoBackend deploys the Gateway API echo server (Deployment + Service,
+// plus an ingress NetworkPolicy in shared namespaces) and waits for at least
+// one pod to be Ready. The echo image defaults to ECHO_IMAGE env var or the
+// built-in Gateway API conformance echo image.
 func (s *Scenario) CreateEchoBackend(namespace, name string) {
 	s.createEchoBackend(namespace, name, defaultEchoImage(), 3000)
 }
@@ -594,6 +595,13 @@ func buildBackendNetworkPolicy(namespace, name string) *networkingv1.NetworkPoli
 			Ingress:     []networkingv1.NetworkPolicyIngressRule{{}},
 		},
 	}
+}
+
+// shouldCreateBackendNetworkPolicy reports whether the backend runs in a
+// shared namespace, where a default-deny policy may block the Gateway. The
+// scenario's own namespaces carry no such policy unless a test adds one.
+func (s *Scenario) shouldCreateBackendNetworkPolicy(namespace string) bool {
+	return !s.ownsNamespace(namespace)
 }
 
 func (s *Scenario) createEchoBackend(namespace, name, echoImage string, containerPort int32) {
@@ -651,9 +659,34 @@ func (s *Scenario) createEchoBackend(namespace, name, echoImage string, containe
 	_, err = s.F.KubeClient.CoreV1().Services(namespace).Create(ctx, svc, metav1.CreateOptions{})
 	require.NoError(s.T, err, "create Service %s/%s", namespace, name)
 
-	netpol := buildBackendNetworkPolicy(namespace, name)
-	_, err = s.F.KubeClient.NetworkingV1().NetworkPolicies(namespace).Create(ctx, netpol, metav1.CreateOptions{})
-	require.NoError(s.T, err, "create NetworkPolicy %s/%s", namespace, name)
+	createNetworkPolicy := s.shouldCreateBackendNetworkPolicy(namespace)
+	if createNetworkPolicy {
+		netpol := buildBackendNetworkPolicy(namespace, name)
+		_, err = s.F.KubeClient.NetworkingV1().NetworkPolicies(namespace).Create(ctx, netpol, metav1.CreateOptions{})
+		require.NoError(s.T, err, "create NetworkPolicy %s/%s", namespace, name)
+	}
+
+	// Register cleanup before waiting so a failed readiness probe still removes
+	// everything created above, including resources in a shared namespace.
+	s.OnCleanup(func() {
+		if err := s.F.KubeClient.AppsV1().Deployments(namespace).Delete(
+			context.Background(), name, metav1.DeleteOptions{},
+		); err != nil {
+			s.T.Logf("cleanup: failed to delete Deployment %s/%s: %v", namespace, name, err)
+		}
+		if err := s.F.KubeClient.CoreV1().Services(namespace).Delete(
+			context.Background(), name, metav1.DeleteOptions{},
+		); err != nil {
+			s.T.Logf("cleanup: failed to delete Service %s/%s: %v", namespace, name, err)
+		}
+		if createNetworkPolicy {
+			if err := s.F.KubeClient.NetworkingV1().NetworkPolicies(namespace).Delete(
+				context.Background(), name, metav1.DeleteOptions{},
+			); err != nil {
+				s.T.Logf("cleanup: failed to delete NetworkPolicy %s/%s: %v", namespace, name, err)
+			}
+		}
+	})
 
 	s.T.Logf("Created echo backend: %s/%s (image: %s)", namespace, name, echoImage)
 
@@ -673,24 +706,6 @@ func (s *Scenario) createEchoBackend(namespace, name, echoImage string, containe
 		}
 		return false
 	}, DefaultTimeout, DefaultInterval, "echo backend %s/%s pod not ready", namespace, name)
-
-	s.OnCleanup(func() {
-		if err := s.F.KubeClient.AppsV1().Deployments(namespace).Delete(
-			context.Background(), name, metav1.DeleteOptions{},
-		); err != nil {
-			s.T.Logf("cleanup: failed to delete Deployment %s/%s: %v", namespace, name, err)
-		}
-		if err := s.F.KubeClient.CoreV1().Services(namespace).Delete(
-			context.Background(), name, metav1.DeleteOptions{},
-		); err != nil {
-			s.T.Logf("cleanup: failed to delete Service %s/%s: %v", namespace, name, err)
-		}
-		if err := s.F.KubeClient.NetworkingV1().NetworkPolicies(namespace).Delete(
-			context.Background(), name, metav1.DeleteOptions{},
-		); err != nil {
-			s.T.Logf("cleanup: failed to delete NetworkPolicy %s/%s: %v", namespace, name, err)
-		}
-	})
 }
 
 // -----------------------------------------------------------------------------

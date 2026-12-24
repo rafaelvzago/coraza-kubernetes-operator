@@ -65,6 +65,17 @@ func TestOwnsNamespace(t *testing.T) {
 	}
 }
 
+func TestShouldCreateBackendNetworkPolicy(t *testing.T) {
+	s := &Scenario{namespaces: []string{"owned"}}
+
+	if s.shouldCreateBackendNetworkPolicy("owned") {
+		t.Error("scenario-owned namespace should not need a backend NetworkPolicy")
+	}
+	if !s.shouldCreateBackendNetworkPolicy("openshift-ingress") {
+		t.Error("shared namespace should get a backend NetworkPolicy")
+	}
+}
+
 func TestCreateGatewayServiceAccountPlacement(t *testing.T) {
 	newScenario := func(t *testing.T, ownedNamespaces ...string) (*Scenario, *fake.Clientset) {
 		t.Helper()

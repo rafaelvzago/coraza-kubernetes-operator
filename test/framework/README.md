@@ -99,8 +99,8 @@ SecRule ARGS "@contains attack" "id:1,phase:2,deny,status:403"`)
 | `TryCreateRuleSet(ns, name, sourceNames, dataNames)` | Create RuleSet, return error (for validation tests) |
 | `TryCreateEngine(ns, name, opts)` | Create Engine, return error (for validation tests) |
 | `CreateHTTPRoute(ns, name, gw, backend)` | Create HTTPRoute with cleanup |
-| `CreateEchoBackend(ns, name)` | Deploy echo server (Deployment + Service), wait for Ready |
-| `CreateHTTPBinBackend(ns, name)` | Deploy go-httpbin (Deployment + Service), wait for Ready |
+| `CreateEchoBackend(ns, name)` | Deploy echo server (Deployment + Service), wait for Ready; shared namespaces also get an ingress NetworkPolicy |
+| `CreateHTTPBinBackend(ns, name)` | Deploy go-httpbin (Deployment + Service), wait for Ready; shared namespaces also get an ingress NetworkPolicy |
 | `ApplyManifest(ns, path)` | Apply YAML file via kubectl with cleanup |
 
 ### Scenario - Resource Updates
