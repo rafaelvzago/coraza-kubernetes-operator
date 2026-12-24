@@ -17,11 +17,15 @@ limitations under the License.
 package framework
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 	gatewayfake "sigs.k8s.io/gateway-api/pkg/client/clientset/versioned/fake"
@@ -58,6 +62,38 @@ func TestShouldCreateBackendNetworkPolicy(t *testing.T) {
 
 	assert.False(t, s.shouldCreateBackendNetworkPolicy("owned"))
 	assert.True(t, s.shouldCreateBackendNetworkPolicy("openshift-ingress"))
+}
+
+func TestOnCleanupDeleteRemovesBackendResources(t *testing.T) {
+	const (
+		namespace = "openshift-ingress"
+		name      = "root-gateway-abc123"
+	)
+
+	kubeClient := fake.NewSimpleClientset(
+		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}},
+		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}},
+		&networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}},
+	)
+	s := &Scenario{T: t, F: &Framework{KubeClient: kubeClient}}
+	s.onCleanupDelete("Deployment", namespace, name, func(ctx context.Context) error {
+		return kubeClient.AppsV1().Deployments(namespace).Delete(ctx, name, metav1.DeleteOptions{})
+	})
+	s.onCleanupDelete("Service", namespace, name, func(ctx context.Context) error {
+		return kubeClient.CoreV1().Services(namespace).Delete(ctx, name, metav1.DeleteOptions{})
+	})
+	s.onCleanupDelete("NetworkPolicy", namespace, name, func(ctx context.Context) error {
+		return kubeClient.NetworkingV1().NetworkPolicies(namespace).Delete(ctx, name, metav1.DeleteOptions{})
+	})
+
+	s.Cleanup()
+
+	_, err := kubeClient.AppsV1().Deployments(namespace).Get(t.Context(), name, metav1.GetOptions{})
+	assert.True(t, apierrors.IsNotFound(err), "Deployment should be deleted, got %v", err)
+	_, err = kubeClient.CoreV1().Services(namespace).Get(t.Context(), name, metav1.GetOptions{})
+	assert.True(t, apierrors.IsNotFound(err), "Service should be deleted, got %v", err)
+	_, err = kubeClient.NetworkingV1().NetworkPolicies(namespace).Get(t.Context(), name, metav1.GetOptions{})
+	assert.True(t, apierrors.IsNotFound(err), "NetworkPolicy should be deleted, got %v", err)
 }
 
 func TestCreateGatewayServiceAccountPlacement(t *testing.T) {

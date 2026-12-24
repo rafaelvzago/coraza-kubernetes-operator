@@ -31,6 +31,7 @@ import (
 // root namespace to its Gateway, despite a same-named Gateway in another
 // namespace.
 func TestRootNamespaceEnvoyFilterTargetRefs(t *testing.T) {
+	t.Parallel()
 	s := fw.NewScenario(t)
 	foreignNS := s.GenerateNamespace("gateway-scope")
 	rootNamespace := s.IstioRootNamespace()
