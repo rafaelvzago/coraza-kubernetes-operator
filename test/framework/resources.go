@@ -555,7 +555,8 @@ func (s *Scenario) CreateHTTPRoute(namespace, name, gatewayName, backendName str
 }
 
 // CreateConformanceEcho deploys the Albedo backend (OWASP/Coreruleset backend)
-// and waits for at least one pod to be Ready. The image is used for FTW tests
+// plus an ingress NetworkPolicy in shared namespaces, and waits for at least
+// one pod to be Ready. The image is used for FTW tests.
 func (s *Scenario) CreateConformanceEcho(namespace, name string) {
 	s.createEchoBackend(namespace, name, defaultConformanceEchoImage(), 8080)
 }
@@ -604,6 +605,18 @@ func (s *Scenario) shouldCreateBackendNetworkPolicy(namespace string) bool {
 	return !s.ownsNamespace(namespace)
 }
 
+// onCleanupDelete registers deletion of a successfully created backend
+// resource. Registering after each create keeps earlier resources covered when
+// a later create fails.
+func (s *Scenario) onCleanupDelete(kind, namespace, name string, deleteFn func(context.Context) error) {
+	s.T.Helper()
+	s.OnCleanup(func() {
+		if err := deleteFn(context.Background()); err != nil {
+			s.T.Logf("cleanup: failed to delete %s %s/%s: %v", kind, namespace, name, err)
+		}
+	})
+}
+
 func (s *Scenario) createEchoBackend(namespace, name, echoImage string, containerPort int32) {
 	s.T.Helper()
 	ctx := s.T.Context()
@@ -642,6 +655,9 @@ func (s *Scenario) createEchoBackend(namespace, name, echoImage string, containe
 	}
 	_, err := s.F.KubeClient.AppsV1().Deployments(namespace).Create(ctx, dep, metav1.CreateOptions{})
 	require.NoError(s.T, err, "create Deployment %s/%s", namespace, name)
+	s.onCleanupDelete("Deployment", namespace, name, func(ctx context.Context) error {
+		return s.F.KubeClient.AppsV1().Deployments(namespace).Delete(ctx, name, metav1.DeleteOptions{})
+	})
 
 	svc := &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{
@@ -658,35 +674,18 @@ func (s *Scenario) createEchoBackend(namespace, name, echoImage string, containe
 	}
 	_, err = s.F.KubeClient.CoreV1().Services(namespace).Create(ctx, svc, metav1.CreateOptions{})
 	require.NoError(s.T, err, "create Service %s/%s", namespace, name)
+	s.onCleanupDelete("Service", namespace, name, func(ctx context.Context) error {
+		return s.F.KubeClient.CoreV1().Services(namespace).Delete(ctx, name, metav1.DeleteOptions{})
+	})
 
-	createNetworkPolicy := s.shouldCreateBackendNetworkPolicy(namespace)
-	if createNetworkPolicy {
+	if s.shouldCreateBackendNetworkPolicy(namespace) {
 		netpol := buildBackendNetworkPolicy(namespace, name)
 		_, err = s.F.KubeClient.NetworkingV1().NetworkPolicies(namespace).Create(ctx, netpol, metav1.CreateOptions{})
 		require.NoError(s.T, err, "create NetworkPolicy %s/%s", namespace, name)
+		s.onCleanupDelete("NetworkPolicy", namespace, name, func(ctx context.Context) error {
+			return s.F.KubeClient.NetworkingV1().NetworkPolicies(namespace).Delete(ctx, name, metav1.DeleteOptions{})
+		})
 	}
-
-	// Register cleanup before waiting so a failed readiness probe still removes
-	// everything created above, including resources in a shared namespace.
-	s.OnCleanup(func() {
-		if err := s.F.KubeClient.AppsV1().Deployments(namespace).Delete(
-			context.Background(), name, metav1.DeleteOptions{},
-		); err != nil {
-			s.T.Logf("cleanup: failed to delete Deployment %s/%s: %v", namespace, name, err)
-		}
-		if err := s.F.KubeClient.CoreV1().Services(namespace).Delete(
-			context.Background(), name, metav1.DeleteOptions{},
-		); err != nil {
-			s.T.Logf("cleanup: failed to delete Service %s/%s: %v", namespace, name, err)
-		}
-		if createNetworkPolicy {
-			if err := s.F.KubeClient.NetworkingV1().NetworkPolicies(namespace).Delete(
-				context.Background(), name, metav1.DeleteOptions{},
-			); err != nil {
-				s.T.Logf("cleanup: failed to delete NetworkPolicy %s/%s: %v", namespace, name, err)
-			}
-		}
-	})
 
 	s.T.Logf("Created echo backend: %s/%s (image: %s)", namespace, name, echoImage)
 

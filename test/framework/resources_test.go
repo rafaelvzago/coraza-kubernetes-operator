@@ -17,9 +17,10 @@ limitations under the License.
 package framework
 
 import (
-	"maps"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
@@ -29,51 +30,34 @@ import (
 func TestBuildBackendNetworkPolicy(t *testing.T) {
 	netpol := buildBackendNetworkPolicy("openshift-ingress", "root-gateway-abc123")
 
-	if netpol.Namespace != "openshift-ingress" {
-		t.Errorf("namespace = %q, want %q", netpol.Namespace, "openshift-ingress")
-	}
-	if netpol.Name != "root-gateway-abc123" {
-		t.Errorf("name = %q, want %q", netpol.Name, "root-gateway-abc123")
-	}
-	if got, want := netpol.Spec.PodSelector.MatchLabels, map[string]string{"app": "root-gateway-abc123"}; !maps.Equal(got, want) {
-		t.Errorf("pod selector = %v, want %v", got, want)
-	}
-	if len(netpol.Spec.PolicyTypes) != 1 || netpol.Spec.PolicyTypes[0] != networkingv1.PolicyTypeIngress {
-		t.Errorf("policy types = %v, want [Ingress]", netpol.Spec.PolicyTypes)
+	assert.Equal(t, "openshift-ingress", netpol.Namespace)
+	assert.Equal(t, "root-gateway-abc123", netpol.Name)
+	assert.Equal(t, map[string]string{"app": "root-gateway-abc123"}, netpol.Spec.PodSelector.MatchLabels)
+	if assert.Len(t, netpol.Spec.PolicyTypes, 1) {
+		assert.Equal(t, networkingv1.PolicyTypeIngress, netpol.Spec.PolicyTypes[0])
 	}
 	// An empty rule allows all sources, which is required because the Gateway
 	// may reach the backend from any pod IP and direct port-forwards originate
 	// from the node.
-	if len(netpol.Spec.Ingress) != 1 {
-		t.Fatalf("ingress rules = %d, want 1", len(netpol.Spec.Ingress))
-	}
-	if len(netpol.Spec.Ingress[0].From) != 0 || len(netpol.Spec.Ingress[0].Ports) != 0 {
-		t.Errorf("ingress rule should allow all sources and ports, got %+v", netpol.Spec.Ingress[0])
-	}
+	require.Len(t, netpol.Spec.Ingress, 1)
+	assert.Empty(t, netpol.Spec.Ingress[0].From)
+	assert.Empty(t, netpol.Spec.Ingress[0].Ports)
 }
 
 func TestOwnsNamespace(t *testing.T) {
 	s := &Scenario{namespaces: []string{"owned-a", "owned-b"}}
 
 	for _, ns := range []string{"owned-a", "owned-b"} {
-		if !s.ownsNamespace(ns) {
-			t.Errorf("ownsNamespace(%q) = false, want true", ns)
-		}
+		assert.True(t, s.ownsNamespace(ns), "ownsNamespace(%q)", ns)
 	}
-	if s.ownsNamespace("openshift-ingress") {
-		t.Error("ownsNamespace(shared) = true, want false")
-	}
+	assert.False(t, s.ownsNamespace("openshift-ingress"))
 }
 
 func TestShouldCreateBackendNetworkPolicy(t *testing.T) {
 	s := &Scenario{namespaces: []string{"owned"}}
 
-	if s.shouldCreateBackendNetworkPolicy("owned") {
-		t.Error("scenario-owned namespace should not need a backend NetworkPolicy")
-	}
-	if !s.shouldCreateBackendNetworkPolicy("openshift-ingress") {
-		t.Error("shared namespace should get a backend NetworkPolicy")
-	}
+	assert.False(t, s.shouldCreateBackendNetworkPolicy("owned"))
+	assert.True(t, s.shouldCreateBackendNetworkPolicy("openshift-ingress"))
 }
 
 func TestCreateGatewayServiceAccountPlacement(t *testing.T) {
@@ -94,11 +78,10 @@ func TestCreateGatewayServiceAccountPlacement(t *testing.T) {
 		s, kubeClient := newScenario(t, "test-ns")
 		s.CreateGatewayWithClass("test-ns", "gw", "istio")
 
-		if _, err := kubeClient.CoreV1().ServiceAccounts("test-ns").Get(
+		_, err := kubeClient.CoreV1().ServiceAccounts("test-ns").Get(
 			t.Context(), "gw-istio", metav1.GetOptions{},
-		); err != nil {
-			t.Fatalf("expected pre-created ServiceAccount: %v", err)
-		}
+		)
+		require.NoError(t, err)
 	})
 
 	t.Run("shared namespace leaves the ServiceAccount to the Gateway controller", func(t *testing.T) {
@@ -108,11 +91,7 @@ func TestCreateGatewayServiceAccountPlacement(t *testing.T) {
 		accounts, err := kubeClient.CoreV1().ServiceAccounts("openshift-ingress").List(
 			t.Context(), metav1.ListOptions{},
 		)
-		if err != nil {
-			t.Fatalf("list ServiceAccounts: %v", err)
-		}
-		if len(accounts.Items) != 0 {
-			t.Fatalf("expected no ServiceAccount in shared namespace, got %d", len(accounts.Items))
-		}
+		require.NoError(t, err)
+		assert.Empty(t, accounts.Items)
 	})
 }
